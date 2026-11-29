@@ -47,6 +47,10 @@ pub fn set(language: Language) {
     CURRENT.with(|current| current.set(language));
 }
 
+pub fn current() -> Language {
+    CURRENT.with(Cell::get)
+}
+
 pub fn pick(chinese: &'static str, english: &'static str) -> &'static str {
     match CURRENT.with(Cell::get) {
         Language::Chinese => chinese,

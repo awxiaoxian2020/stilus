@@ -13,7 +13,7 @@ use egui::{
 
 use crate::app::{
     Action, ActiveBlock, CrossSelection, EmphasisPopup, EmphasisTarget, FileOpDialog, InlineRename,
-    ListDragState, SidebarTab, StilusApp, ToastKind, ViewMode, WysiwygState,
+    ListDragState, SidebarTab, StilusApp, ToastKind, UpdateDownloadState, ViewMode, WysiwygState,
 };
 use crate::document::{Block, BlockKind};
 use crate::drawio;
@@ -26,7 +26,25 @@ use crate::markdown;
 use crate::math;
 use crate::table::{CellPos, TableAlign, TableEditor};
 use crate::theme::{self, Palette, ThemePref};
+use crate::update;
 use crate::workspace::{self, FileNode};
+
+pub(crate) fn hover_tip(response: egui::Response, text: impl std::fmt::Display) -> egui::Response {
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_string(),
+            egui::TextFormat {
+                font_id: egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                color: ui.visuals().text_color(),
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = ui.available_width();
+        job.wrap.break_anywhere = true;
+        ui.add(egui::Label::new(job));
+    })
+}
 
 pub(crate) fn render(app: &mut StilusApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -36,6 +54,9 @@ pub(crate) fn render(app: &mut StilusApp, ui: &mut egui::Ui) {
     app.handle_shortcuts(&ctx);
     app.handle_close_request(&ctx);
     app.maybe_autosave();
+    app.process_native_open_events(&ctx);
+    app.poll_update_check(&ctx);
+    app.poll_update_download(&ctx);
 
     let palette = theme::current(&ctx);
     #[cfg(not(target_os = "macos"))]
@@ -79,15 +100,16 @@ fn toolbar(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
                 } else {
                     crate::tr!("显示侧栏", "Show sidebar")
                 };
-                if ui
-                    .add(
+                if hover_tip(
+                    ui.add(
                         egui::Button::new(
                             egui::RichText::new(crate::tr!("侧栏", "Sidebar")).size(11.5),
                         )
                         .frame(false),
-                    )
-                    .on_hover_text(sidebar_hint)
-                    .clicked()
+                    ),
+                    sidebar_hint,
+                )
+                .clicked()
                 {
                     app.actions.push(Action::ToggleSidebar);
                 }
@@ -484,6 +506,11 @@ fn app_menu(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
         });
     });
     ui.menu_button(crate::tr!("帮助", "Help"), |ui| {
+        if menu_entry(ui, crate::tr!("检查更新…", "Check for Updates…"), None) {
+            app.actions.push(Action::CheckUpdates);
+            ui.close();
+        }
+        ui.separator();
         if menu_entry(ui, crate::tr!("关于 Stilus", "About Stilus"), None) {
             app.actions.push(Action::ShowAbout);
             ui.close();
@@ -657,13 +684,14 @@ fn find_bar(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
                     app.find_query_changed();
                 }
 
-                if ui
-                    .selectable_label(
+                if hover_tip(
+                    ui.selectable_label(
                         app.find.case_sensitive,
                         egui::RichText::new("Aa").size(10.5),
-                    )
-                    .on_hover_text(crate::tr!("区分大小写", "Match case"))
-                    .clicked()
+                    ),
+                    crate::tr!("区分大小写", "Match case"),
+                )
+                .clicked()
                 {
                     app.find_case_toggled();
                     app.find.focus_pending = true;
@@ -678,24 +706,26 @@ fn find_bar(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
                 );
 
                 let has_matches = total > 0;
-                if ui
-                    .add_enabled(
+                if hover_tip(
+                    ui.add_enabled(
                         has_matches,
                         egui::Button::new(egui::RichText::new("↑").size(11.0)).frame(false),
-                    )
-                    .on_hover_text(crate::tr!("上一个（⇧Enter）", "Previous (⇧Enter)"))
-                    .clicked()
+                    ),
+                    crate::tr!("上一个（⇧Enter）", "Previous (⇧Enter)"),
+                )
+                .clicked()
                 {
                     app.find_step(false);
                     app.find.focus_pending = true;
                 }
-                if ui
-                    .add_enabled(
+                if hover_tip(
+                    ui.add_enabled(
                         has_matches,
                         egui::Button::new(egui::RichText::new("↓").size(11.0)).frame(false),
-                    )
-                    .on_hover_text(crate::tr!("下一个（Enter）", "Next (Enter)"))
-                    .clicked()
+                    ),
+                    crate::tr!("下一个（Enter）", "Next (Enter)"),
+                )
+                .clicked()
                 {
                     app.find_step(true);
                     app.find.focus_pending = true;
@@ -711,10 +741,11 @@ fn find_bar(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::new(egui::RichText::new("×").size(13.0)).frame(false))
-                        .on_hover_text(crate::tr!("关闭（Esc）", "Close (Esc)"))
-                        .clicked()
+                    if hover_tip(
+                        ui.add(egui::Button::new(egui::RichText::new("×").size(13.0)).frame(false)),
+                        crate::tr!("关闭（Esc）", "Close (Esc)"),
+                    )
+                    .clicked()
                     {
                         app.close_find();
                     }
@@ -785,7 +816,7 @@ fn status_bar(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
                         .truncate(),
                 );
                 if let Some(full_path) = full_path {
-                    response.on_hover_text(full_path);
+                    hover_tip(response, full_path);
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -795,20 +826,21 @@ fn status_bar(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
                             "{} emphasis warnings · Fix all",
                             app.emphasis_issues.len()
                         );
-                        if ui
-                            .add(
+                        if hover_tip(
+                            ui.add(
                                 egui::Button::new(
                                     egui::RichText::new(label)
                                         .size(10.5)
                                         .color(palette.warning),
                                 )
                                 .frame(false),
-                            )
-                            .on_hover_text(crate::tr!(
+                            ),
+                            crate::tr!(
                                 "中文标点导致 ** 无法解析；点击在失效边界补空格",
                                 "CJK punctuation prevents ** from parsing; click to add spaces at the broken boundaries"
-                            ))
-                            .clicked()
+                            ),
+                        )
+                        .clicked()
                         {
                             app.actions.push(Action::FixEmphasis);
                         }
@@ -1025,9 +1057,10 @@ fn outline(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
             color,
         );
 
-        let response = response
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(crate::tr!("跳转到此标题", "Jump to this heading"));
+        let response = hover_tip(
+            response.on_hover_cursor(CursorIcon::PointingHand),
+            crate::tr!("跳转到此标题", "Jump to this heading"),
+        );
         if response.clicked() {
             app.actions
                 .push(Action::JumpToHeading(heading.content_offset));
@@ -1159,9 +1192,10 @@ fn file_tree(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) {
         FontId::new(12.5, crate::fonts::strong_family()),
         palette.strong,
     );
-    let response = response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(workspace::display_path(&workspace.root));
+    let response = hover_tip(
+        response.on_hover_cursor(CursorIcon::PointingHand),
+        workspace::display_path(&workspace.root),
+    );
     response.context_menu(|ui| {
         if menu_icon_item(
             ui,
@@ -1306,9 +1340,10 @@ fn render_tree(
             }
         }
 
-        let response = response
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(workspace::display_path(&node.path));
+        let response = hover_tip(
+            response.on_hover_cursor(CursorIcon::PointingHand),
+            workspace::display_path(&node.path),
+        );
         if !renaming {
             response.context_menu(|ui| {
                 if node.is_dir {
@@ -2483,14 +2518,15 @@ fn format_toolbar(
                             if format == editor::InlineFormat::Code {
                                 ui.separator();
                             }
-                            if ui
-                                .add(
+                            if hover_tip(
+                                ui.add(
                                     egui::Button::new(label)
                                         .frame(false)
                                         .min_size(egui::vec2(26.0, 24.0)),
-                                )
-                                .on_hover_text(tip)
-                                .clicked()
+                                ),
+                                tip,
+                            )
+                            .clicked()
                             {
                                 command = Some(format);
                             }
@@ -2646,7 +2682,10 @@ fn render_wysiwyg_blocks(
                     .get(index)
                     .filter(|block| block.range.start <= offset && offset < block.range.end)
                     .map(|_| geometry.body_rect),
-                _ => None,
+                BlockTarget::Active => active_index
+                    .and_then(|index| blocks.get(index))
+                    .filter(|block| block.range.start <= offset && offset < block.range.end)
+                    .map(|_| geometry.body_rect),
             })
         {
             ui.scroll_to_rect(rect, Some(Align::Center));
@@ -2787,9 +2826,10 @@ fn render_wysiwyg_footnote_block(
                     result.clicked_block = Some((index, content_offset.min(block.source.len())));
                 }
                 ui.add_space(4.0);
-                let backlink = ui
-                    .add(egui::Button::new(egui::RichText::new("↩").size(11.0)).frame(false))
-                    .on_hover_text(crate::tr!("回到引用", "Back to reference"));
+                let backlink = hover_tip(
+                    ui.add(egui::Button::new(egui::RichText::new("↩").size(11.0)).frame(false)),
+                    crate::tr!("回到引用", "Back to reference"),
+                );
                 if backlink.clicked() {
                     result.footnote_link = Some(FootnoteLink::Reference(label.to_owned()));
                 }
@@ -2953,8 +2993,7 @@ fn render_wysiwyg_block(
     let gutter_id = egui::Id::new(("stilus_wysiwyg_edit", version, index));
     let gutter = ui
         .interact(gutter_hit, gutter_id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(crate::tr!("点击进入编辑", "Click to edit"));
+        .on_hover_cursor(CursorIcon::PointingHand);
 
     let pointer = ui.input(|input| input.pointer.hover_pos());
     let hover_byte = pointer
@@ -2970,7 +3009,7 @@ fn render_wysiwyg_block(
             CursorIcon::Text
         });
     if let Some(target) = &hover_link {
-        body.clone().on_hover_text(target);
+        hover_tip(body.clone(), target);
     }
 
     if ui.input(|input| input.pointer.primary_pressed()) && (body.hovered() || gutter.hovered()) {
@@ -3109,10 +3148,7 @@ fn render_wysiwyg_code_block(
                             )
                             .frame(false),
                         );
-                        if button
-                            .on_hover_text(crate::tr!("复制代码", "Copy code"))
-                            .clicked()
-                        {
+                        if hover_tip(button, crate::tr!("复制代码", "Copy code")).clicked() {
                             result.copy_code = Some(code.to_owned());
                         }
                     });
@@ -3161,8 +3197,7 @@ fn render_wysiwyg_code_block(
             egui::Id::new(("stilus_wysiwyg_code", version, index)),
             Sense::click(),
         )
-        .on_hover_cursor(CursorIcon::Text)
-        .on_hover_text(crate::tr!("点击编辑代码", "Click to edit code"));
+        .on_hover_cursor(CursorIcon::Text);
     if hit.clicked() {
         result.clicked_block = Some((index, 0));
     }
@@ -3244,11 +3279,7 @@ fn render_wysiwyg_mermaid_block(
             egui::Id::new(("stilus_wysiwyg_mermaid", version, index)),
             Sense::click(),
         )
-        .on_hover_cursor(CursorIcon::Text)
-        .on_hover_text(crate::tr!(
-            "点击编辑 Mermaid 源码",
-            "Click to edit Mermaid source"
-        ));
+        .on_hover_cursor(CursorIcon::Text);
     if hit.clicked() {
         result.clicked_block = Some((index, 0));
     }
@@ -3318,8 +3349,7 @@ fn render_wysiwyg_math_block(
             egui::Id::new(("stilus_wysiwyg_math", version, index)),
             Sense::click(),
         )
-        .on_hover_cursor(CursorIcon::Text)
-        .on_hover_text(crate::tr!("点击编辑公式", "Click to edit formula"));
+        .on_hover_cursor(CursorIcon::Text);
     if hit.clicked() {
         result.clicked_block = Some((index, 0));
     }
@@ -3394,11 +3424,7 @@ fn render_wysiwyg_drawio_block(
             Sense::click(),
         ),
     }
-    .on_hover_cursor(CursorIcon::Text)
-    .on_hover_text(crate::tr!(
-        "点击编辑 draw.io 源码",
-        "Click to edit draw.io source"
-    ));
+    .on_hover_cursor(CursorIcon::Text);
     if hit.clicked() {
         let cursor = block.source.find('\n').map(|index| index + 1).unwrap_or(0);
         result.clicked_block = Some((index, cursor));
@@ -4297,8 +4323,8 @@ fn render_list_drag_handles(
             egui::pos2(body_rect.left() - 15.0, line_rect.center().y),
             Vec2::splat(18.0),
         );
-        let response = ui
-            .interact(
+        let response = hover_tip(
+            ui.interact(
                 handle_rect,
                 egui::Id::new((
                     "stilus_list_drag",
@@ -4308,11 +4334,12 @@ fn render_list_drag_handles(
                 )),
                 Sense::drag(),
             )
-            .on_hover_cursor(CursorIcon::Grab)
-            .on_hover_text(crate::tr!(
+            .on_hover_cursor(CursorIcon::Grab),
+            crate::tr!(
                 "左右拖动调层级，上下拖动排序或跨层级移动，靠近边缘自动滚动",
                 "Drag left/right to change level; up/down to reorder or move across levels; auto-scroll near edges"
-            ));
+            ),
+        );
         let active_handle = dragged_line == Some(item.line_start);
         if response.hovered() || active_handle {
             ui.painter()
@@ -4896,6 +4923,38 @@ fn settings_modal(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
                 }
             });
 
+            settings_section(ui, palette, crate::tr!("更新", "Updates"));
+            let mut auto_check = app.auto_check_updates();
+            if ui
+                .checkbox(
+                    &mut auto_check,
+                    egui::RichText::new(crate::tr!(
+                        "自动检查更新（每天一次）",
+                        "Check for updates automatically (daily)"
+                    ))
+                    .size(12.0),
+                )
+                .changed()
+            {
+                app.set_auto_update_check(auto_check, ctx);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(
+                        egui::RichText::new(crate::tr!("立即检查更新", "Check for Updates Now"))
+                            .size(11.5),
+                    )
+                    .clicked()
+                {
+                    app.actions.push(Action::CheckUpdates);
+                }
+                ui.label(
+                    egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(11.0)
+                        .color(palette.muted),
+                );
+            });
+
             ui.add_space(6.0);
             ui.separator();
             settings_section(ui, palette, crate::tr!("快捷键", "Keyboard Shortcuts"));
@@ -4909,7 +4968,7 @@ fn settings_modal(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
             );
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height(240.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for action in KeyAction::ALL {
@@ -5031,6 +5090,547 @@ fn settings_modal(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
     }
 }
 
+fn format_megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn update_banner(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
+    if !app.update_banner_open {
+        return;
+    }
+    let Some(version) = app
+        .update_available
+        .as_ref()
+        .map(|available| available.version.clone())
+    else {
+        app.update_banner_open = false;
+        return;
+    };
+    let state = app.update_download;
+    let auto_install = update::auto_install_supported();
+    let mut download = false;
+    let mut cancel = false;
+    let mut restart = false;
+    let mut defer = false;
+    let mut skip = false;
+    let mut open = false;
+    let mut reveal = false;
+    let top_offset = if cfg!(target_os = "macos") {
+        10.0
+    } else {
+        46.0
+    };
+    egui::Area::new(egui::Id::new("stilus_update_banner"))
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, top_offset))
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(palette.sidebar_bg)
+                .stroke(Stroke::new(1.0, palette.accent))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.set_max_width(680.0);
+                    ui.horizontal(|ui| match state {
+                        None => {
+                            let download_label = if auto_install {
+                                crate::tr!("下载并安装", "Download & Install")
+                            } else {
+                                crate::tr!("下载更新", "Download Update")
+                            };
+                            ui.label(
+                                egui::RichText::new(crate::tf!(
+                                    "发现新版本 {}",
+                                    "Version {} is available",
+                                    version
+                                ))
+                                .size(12.0)
+                                .color(palette.strong),
+                            );
+                            ui.add_space(6.0);
+                            if ui
+                                .button(egui::RichText::new(download_label).size(11.5))
+                                .clicked()
+                            {
+                                download = true;
+                            }
+                            if ui
+                                .button(egui::RichText::new(crate::tr!("稍后", "Later")).size(11.5))
+                                .clicked()
+                            {
+                                defer = true;
+                            }
+                            if ui
+                                .button(
+                                    egui::RichText::new(crate::tr!(
+                                        "跳过此版本",
+                                        "Skip This Version"
+                                    ))
+                                    .size(11.5),
+                                )
+                                .clicked()
+                            {
+                                skip = true;
+                            }
+                        }
+                        Some(UpdateDownloadState::Downloading { received, total }) => {
+                            ui.label(
+                                egui::RichText::new(crate::tr!(
+                                    "正在下载更新…",
+                                    "Downloading update…"
+                                ))
+                                .size(12.0)
+                                .color(palette.strong),
+                            );
+                            if let Some(total) = total.filter(|total| *total > 0) {
+                                let fraction = (received as f32 / total as f32).clamp(0.0, 1.0);
+                                ui.add(
+                                    egui::ProgressBar::new(fraction)
+                                        .desired_width(150.0)
+                                        .text(format!("{:.0}%", fraction * 100.0)),
+                                );
+                            } else {
+                                ui.add(egui::Spinner::new().size(13.0));
+                                ui.label(
+                                    egui::RichText::new(format_megabytes(received))
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                );
+                            }
+                            if ui
+                                .button(
+                                    egui::RichText::new(crate::tr!("取消", "Cancel")).size(11.5),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        }
+                        Some(UpdateDownloadState::Verifying) => {
+                            ui.add(egui::Spinner::new().size(13.0));
+                            ui.label(
+                                egui::RichText::new(crate::tr!(
+                                    "正在校验更新包…",
+                                    "Verifying the update package…"
+                                ))
+                                .size(12.0)
+                                .color(palette.strong),
+                            );
+                        }
+                        Some(UpdateDownloadState::Cancelling) => {
+                            ui.label(
+                                egui::RichText::new(crate::tr!(
+                                    "正在取消下载…",
+                                    "Cancelling the download…"
+                                ))
+                                .size(12.0)
+                                .color(palette.muted),
+                            );
+                        }
+                        Some(UpdateDownloadState::Ready) => {
+                            ui.label(
+                                egui::RichText::new(crate::tf!(
+                                    "更新 {} 已就绪",
+                                    "Update {} is ready",
+                                    version
+                                ))
+                                .size(12.0)
+                                .color(palette.strong),
+                            );
+                            if auto_install {
+                                if ui
+                                    .button(
+                                        egui::RichText::new(crate::tr!(
+                                            "立即重启并安装",
+                                            "Restart & Install"
+                                        ))
+                                        .size(11.5),
+                                    )
+                                    .clicked()
+                                {
+                                    restart = true;
+                                }
+                            } else {
+                                if ui
+                                    .button(
+                                        egui::RichText::new(crate::tr!(
+                                            "打开安装包",
+                                            "Open Package"
+                                        ))
+                                        .size(11.5),
+                                    )
+                                    .clicked()
+                                {
+                                    open = true;
+                                }
+                                if ui
+                                    .button(
+                                        egui::RichText::new(crate::tr!(
+                                            "打开所在文件夹",
+                                            "Show in Folder"
+                                        ))
+                                        .size(11.5),
+                                    )
+                                    .clicked()
+                                {
+                                    reveal = true;
+                                }
+                            }
+                            if ui
+                                .button(egui::RichText::new(crate::tr!("稍后", "Later")).size(11.5))
+                                .clicked()
+                            {
+                                defer = true;
+                            }
+                        }
+                    });
+                });
+        });
+    if download {
+        app.start_update_download(ctx);
+    } else if cancel {
+        app.cancel_update_download();
+    } else if restart {
+        app.request_update_restart(ctx);
+    } else if open {
+        app.open_update_package();
+    } else if reveal {
+        app.reveal_update_package();
+    } else if skip {
+        app.skip_available_update();
+    } else if defer {
+        if matches!(state, Some(UpdateDownloadState::Ready)) {
+            app.defer_update_until_exit();
+        } else {
+            app.dismiss_update_notice();
+        }
+    }
+}
+
+fn update_dialog(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
+    if !app.update_dialog_open {
+        return;
+    }
+    let Some((version, release_url)) = app
+        .update_available
+        .as_ref()
+        .map(|available| (available.version.clone(), available.url.clone()))
+    else {
+        app.update_dialog_open = false;
+        return;
+    };
+    let state = app.update_download;
+    let auto_install = update::auto_install_supported();
+    let mut download = false;
+    let mut cancel = false;
+    let mut restart = false;
+    let mut defer = false;
+    let mut skip = false;
+    let mut open = false;
+    let mut reveal = false;
+    egui::Modal::new(egui::Id::new("stilus_update_dialog"))
+        .frame(
+            egui::Frame::new()
+                .fill(palette.sidebar_bg)
+                .inner_margin(Margin::symmetric(20, 16))
+                .corner_radius(CornerRadius::same(10)),
+        )
+        .show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            match state {
+                None => {
+                    ui.label(
+                        egui::RichText::new(crate::tr!("发现新版本", "Update Available"))
+                            .size(15.0)
+                            .color(palette.strong),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(crate::tf!(
+                            "当前版本 v{}，最新版本 {}。",
+                            "Current version v{}, latest version {}.",
+                            env!("CARGO_PKG_VERSION"),
+                            version
+                        ))
+                        .size(12.5)
+                        .color(palette.text),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(if auto_install {
+                            crate::tr!(
+                                "下载并校验完成后，可以直接重启安装。",
+                                "After downloading and verifying, Stilus can restart to install it."
+                            )
+                        } else {
+                            crate::tr!(
+                                "下载并校验完成后，请运行安装包完成安装。",
+                                "After downloading and verifying, run the package to install it."
+                            )
+                        })
+                        .size(11.5)
+                        .color(palette.muted),
+                    );
+                    ui.add_space(2.0);
+                    ui.hyperlink_to(
+                        crate::tr!("查看发布说明", "View release notes"),
+                        &release_url,
+                    );
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let download_label = if auto_install {
+                            crate::tr!("下载并安装", "Download & Install")
+                        } else {
+                            crate::tr!("下载更新", "Download Update")
+                        };
+                        if ui
+                            .button(egui::RichText::new(download_label).size(12.0))
+                            .clicked()
+                        {
+                            download = true;
+                        }
+                        if ui
+                            .button(
+                                egui::RichText::new(crate::tr!(
+                                    "稍后提醒",
+                                    "Remind Me Later"
+                                ))
+                                .size(12.0),
+                            )
+                            .clicked()
+                        {
+                            defer = true;
+                        }
+                        if ui
+                            .button(
+                                egui::RichText::new(crate::tr!(
+                                    "跳过此版本",
+                                    "Skip This Version"
+                                ))
+                                .size(12.0),
+                            )
+                            .clicked()
+                        {
+                            skip = true;
+                        }
+                    });
+                }
+                Some(UpdateDownloadState::Downloading { received, total }) => {
+                    ui.label(
+                        egui::RichText::new(crate::tr!("正在下载更新", "Downloading Update"))
+                            .size(15.0)
+                            .color(palette.strong),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(crate::tf!(
+                            "正在下载版本 {}…",
+                            "Downloading version {}…",
+                            version
+                        ))
+                        .size(12.0)
+                        .color(palette.text),
+                    );
+                    ui.add_space(8.0);
+                    if let Some(total) = total.filter(|total| *total > 0) {
+                        let fraction = (received as f32 / total as f32).clamp(0.0, 1.0);
+                        ui.add(
+                            egui::ProgressBar::new(fraction)
+                                .desired_width(320.0)
+                                .text(format!(
+                                    "{:.0}% · {} / {}",
+                                    fraction * 100.0,
+                                    format_megabytes(received),
+                                    format_megabytes(total)
+                                )),
+                        );
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.label(
+                                egui::RichText::new(format_megabytes(received))
+                                    .size(12.0)
+                                    .color(palette.text),
+                            );
+                        });
+                    }
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button(
+                                egui::RichText::new(crate::tr!("取消下载", "Cancel")).size(12.0),
+                            )
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                }
+                Some(UpdateDownloadState::Verifying) => {
+                    ui.label(
+                        egui::RichText::new(crate::tr!(
+                            "正在校验更新包",
+                            "Verifying the Update"
+                        ))
+                        .size(15.0)
+                        .color(palette.strong),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.label(
+                            egui::RichText::new(crate::tr!(
+                                "正在校验 SHA-256…",
+                                "Checking the SHA-256 checksum…"
+                            ))
+                            .size(12.0)
+                            .color(palette.text),
+                        );
+                    });
+                }
+                Some(UpdateDownloadState::Cancelling) => {
+                    ui.label(
+                        egui::RichText::new(crate::tr!(
+                            "正在取消下载…",
+                            "Cancelling the Download…"
+                        ))
+                        .size(15.0)
+                        .color(palette.strong),
+                    );
+                }
+                Some(UpdateDownloadState::Ready) => {
+                    ui.label(
+                        egui::RichText::new(crate::tr!("更新已就绪", "Update Ready"))
+                            .size(15.0)
+                            .color(palette.strong),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(if auto_install {
+                            crate::tr!(
+                                "重启 Stilus 即可完成安装；退出后也会自动安装。",
+                                "Restart Stilus to finish installing; it will also install when Stilus quits."
+                            )
+                        } else {
+                            crate::tr!(
+                                "更新包已下载并校验完成，请运行安装包完成安装。",
+                                "The update package was downloaded and verified. Run it to finish installing."
+                            )
+                        })
+                        .size(12.0)
+                        .color(palette.text),
+                    );
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if auto_install {
+                            if ui
+                                .button(
+                                    egui::RichText::new(crate::tr!(
+                                        "立即重启并安装",
+                                        "Restart & Install"
+                                    ))
+                                    .size(12.0),
+                                )
+                                .clicked()
+                            {
+                                restart = true;
+                            }
+                        } else {
+                            if ui
+                                .button(
+                                    egui::RichText::new(crate::tr!(
+                                        "打开安装包",
+                                        "Open Package"
+                                    ))
+                                    .size(12.0),
+                                )
+                                .clicked()
+                            {
+                                open = true;
+                            }
+                            if ui
+                                .button(
+                                    egui::RichText::new(crate::tr!(
+                                        "打开所在文件夹",
+                                        "Show in Folder"
+                                    ))
+                                    .size(12.0),
+                                )
+                                .clicked()
+                            {
+                                reveal = true;
+                            }
+                        }
+                        if ui
+                            .button(
+                                egui::RichText::new(crate::tr!("稍后", "Later")).size(12.0),
+                            )
+                            .clicked()
+                        {
+                            defer = true;
+                        }
+                    });
+                }
+            }
+        });
+    if download {
+        app.start_update_download(ctx);
+    } else if cancel {
+        app.cancel_update_download();
+    } else if restart {
+        app.request_update_restart(ctx);
+    } else if open {
+        app.open_update_package();
+    } else if reveal {
+        app.reveal_update_package();
+    } else if skip {
+        app.skip_available_update();
+    } else if defer {
+        if matches!(state, Some(UpdateDownloadState::Ready)) {
+            app.defer_update_until_exit();
+        } else {
+            app.dismiss_update_notice();
+        }
+    }
+}
+
+fn update_network_modal(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
+    let Some(message) = app.update_network_error.clone() else {
+        return;
+    };
+    let mut close = false;
+    egui::Modal::new(egui::Id::new("stilus_update_network"))
+        .frame(
+            egui::Frame::new()
+                .fill(palette.sidebar_bg)
+                .inner_margin(Margin::symmetric(20, 16))
+                .corner_radius(CornerRadius::same(10)),
+        )
+        .show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            ui.label(
+                egui::RichText::new(crate::tr!("无法检查更新", "Can't Check for Updates"))
+                    .size(15.0)
+                    .color(palette.strong),
+            );
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(message).size(12.5).color(palette.text));
+            ui.add_space(16.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(egui::RichText::new(crate::tr!("关闭", "Close")).size(12.0))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+    if close {
+        app.update_network_error = None;
+    }
+}
+
 fn overlays(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
     if let Some(toast) = app.toast.take() {
         let ttl = match toast.kind {
@@ -5066,9 +5666,12 @@ fn overlays(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
     }
 
     about_window(app, ctx, palette);
+    update_banner(app, ctx, palette);
     disk_conflict_modal(app, ctx, palette);
     file_op_modal(app, ctx, palette);
     settings_modal(app, ctx, palette);
+    update_dialog(app, ctx, palette);
+    update_network_modal(app, ctx, palette);
     emphasis_popup(app, ctx, palette);
 
     let Some(confirm) = app.confirm.take() else {
@@ -7655,5 +8258,65 @@ mod tests {
         assert_eq!(drag_target_indent(4, 100.0, 112.0), 6);
         assert_eq!(drag_target_indent(2, 100.0, 0.0), 0);
         assert_eq!(drag_target_indent(0, 0.0, 1000.0), 24);
+    }
+
+    #[test]
+    fn outline_jump_keeps_wysiwyg_mode_and_caret_after_heading() {
+        let context = egui::Context::default();
+        crate::fonts::install(&context);
+        let palette = Palette::light();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let text = "# First\n\nBody\n\n## Second\n\nMore";
+        let mut app = crate::app::test_app(text);
+        let offset = text.find("Second").expect("heading");
+        app.actions.push(Action::JumpToHeading(offset));
+        app.process_actions(&context);
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = context.run_ui(raw, |ui| {
+                let _ = wysiwyg_area(&mut app, ui, &palette);
+            });
+        }
+        assert_eq!(app.mode, ViewMode::Wysiwyg);
+        let active = app.wysiwyg.active.as_ref().expect("active block");
+        assert_eq!(app.wysiwyg.blocks[active.index].kind, BlockKind::Heading(2));
+        assert_eq!(
+            active.cursor_byte,
+            app.wysiwyg.blocks[active.index].source.len()
+        );
+    }
+
+    #[test]
+    fn outline_jump_in_source_mode_places_caret_after_heading() {
+        let context = egui::Context::default();
+        crate::fonts::install(&context);
+        let palette = Palette::light();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let text = "# First\n\nBody\n\n## Second\n\nMore";
+        let mut app = crate::app::test_app(text);
+        app.mode = ViewMode::Edit;
+        let offset = text.find("Second").expect("heading");
+        app.actions.push(Action::JumpToHeading(offset));
+        app.process_actions(&context);
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = context.run_ui(raw, |ui| {
+                edit_area(&mut app, ui, &palette);
+            });
+        }
+        assert_eq!(app.mode, ViewMode::Edit);
+        let line_end = offset + text[offset..].find('\n').expect("line end");
+        let id = egui::Id::new(("markdown_editor", app.doc.version));
+        let state = egui::text_edit::TextEditState::load(&context, id).expect("editor state");
+        assert_eq!(
+            state.cursor.char_range().expect("cursor").primary.index.0,
+            text[..line_end].chars().count()
+        );
     }
 }

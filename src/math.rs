@@ -125,17 +125,18 @@ pub fn render_math(
             let scale = (container / image.size.x).clamp(0.05, 1.0);
             let size = image.size * scale;
             let source = egui::load::SizedTexture::new(image.texture.id(), size);
-            ui.add(egui::Image::from_texture(source))
-                .on_hover_text(latex)
+            let response = ui.add(egui::Image::from_texture(source));
+            crate::ui::hover_tip(response, latex)
         }
-        Err(err) => ui
-            .label(
+        Err(err) => crate::ui::hover_tip(
+            ui.label(
                 egui::RichText::new(latex)
                     .monospace()
                     .size(font_size * 0.9)
                     .color(error_color),
-            )
-            .on_hover_text(err),
+            ),
+            err,
+        ),
     }
 }
 

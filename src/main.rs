@@ -19,6 +19,7 @@ mod pdf;
 mod table;
 mod theme;
 mod ui;
+mod update;
 mod word;
 mod workspace;
 mod zip_export;
@@ -28,6 +29,8 @@ use std::path::PathBuf;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    app::observe_native_open_launch();
     let initial_path = parse_args();
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -62,16 +65,18 @@ fn window_icon() -> Option<egui::IconData> {
 }
 
 fn parse_args() -> Option<PathBuf> {
-    let mut args = std::env::args_os().skip(1);
-    let arg = args.next()?;
-    let text = arg.to_string_lossy();
-
-    if text == "--help" || text == "-h" {
-        print_help();
-        std::process::exit(0);
+    for arg in std::env::args_os().skip(1) {
+        let text = arg.to_string_lossy();
+        if text == "--help" || text == "-h" {
+            print_help();
+            std::process::exit(0);
+        }
+        if text.starts_with("-psn_") {
+            continue;
+        }
+        return Some(PathBuf::from(arg));
     }
-
-    Some(PathBuf::from(arg))
+    None
 }
 
 fn print_help() {

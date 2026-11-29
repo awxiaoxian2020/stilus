@@ -1361,12 +1361,13 @@ fn paint_emphasis_warnings(
                 )),
                 egui::Sense::click(),
             );
-            let response = response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(crate::tr!(
+            let response = crate::ui::hover_tip(
+                response.on_hover_cursor(egui::CursorIcon::PointingHand),
+                crate::tr!(
                     "中文标点导致强调标记失效，点击查看修复",
                     "CJK punctuation prevents emphasis markers; click to fix"
-                ));
+                ),
+            );
             if response.clicked() {
                 clicked = Some(WarningHit {
                     issue: issue.clone(),

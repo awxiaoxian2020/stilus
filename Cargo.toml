@@ -1,6 +1,6 @@
 [package]
 name = "stilus"
-version = "0.0.1-alpha"
+version = "0.0.2-alpha"
 edition = "2021"
 rust-version = "1.92"
 description = "A fast, native, cross-platform Markdown editor built in pure Rust"
@@ -11,6 +11,16 @@ publish = false
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.22.0"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", features = [
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSNotification",
+    "objc2-core-services",
+] }
 
 [dependencies]
 arboard = "3.7.0"
@@ -28,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 mermaid-rs-renderer = { version = "0.3", default-features = false }
 miniz_oxide = "0.8"
 notify = "8"
+open = "5"
 pdf-writer = "0.15.0"
 pulldown-cmark = "0.13"
 ratex-layout = "0.1.16"
@@ -39,12 +50,16 @@ rfd = "0.18.0"
 roxmltree = "0.21.2"
 rustybuzz = "0.20.1"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
 subsetter = "0.2.6"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 sys-locale = "0.3"
 ttf-parser = "0.25"
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 unicode-linebreak = "0.1.5"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 
 [build-dependencies]
 winresource = "0.1"

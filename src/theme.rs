@@ -175,6 +175,7 @@ fn style_for(palette: Palette, theme: egui::Theme) -> egui::Style {
 
     style.spacing.item_spacing = egui::vec2(8.0, 5.0);
     style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    style.spacing.tooltip_width = 320.0;
     style.spacing.menu_margin = egui::Margin::same(8);
     let mut scroll = egui::style::ScrollStyle::floating();
     scroll.bar_width = 8.0;

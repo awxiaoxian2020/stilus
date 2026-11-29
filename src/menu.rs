@@ -47,6 +47,13 @@ fn build_menu(language_pref: LanguagePref, theme_pref: ThemePref, keymap: &Keyma
     let app = Submenu::new("Stilus", true);
     app.append_items(&[
         &MenuItem::with_id(
+            "check-updates",
+            crate::tr!("检查更新…", "Check for Updates…"),
+            true,
+            None,
+        ),
+        &PredefinedMenuItem::separator(),
+        &MenuItem::with_id(
             "settings",
             crate::tr!("设置 Stilus…", "Settings…"),
             true,
@@ -435,6 +442,7 @@ fn action_for(id: &str) -> Option<Action> {
         "copy" => Action::Copy,
         "paste" => Action::Paste,
         "about" => Action::ShowAbout,
+        "check-updates" => Action::CheckUpdates,
         "open-folder" => Action::OpenFolderDialog,
         "open-file" => Action::OpenFileDialog,
         "new-file" => Action::NewFile,
@@ -498,6 +506,10 @@ mod tests {
         assert!(matches!(action_for("copy"), Some(Action::Copy)));
         assert!(matches!(action_for("paste"), Some(Action::Paste)));
         assert!(matches!(action_for("about"), Some(Action::ShowAbout)));
+        assert!(matches!(
+            action_for("check-updates"),
+            Some(Action::CheckUpdates)
+        ));
         assert!(matches!(
             action_for("open-file"),
             Some(Action::OpenFileDialog)

@@ -43,6 +43,7 @@
   - **Themes**: Follow System, Light, and Dark modes.
   - **Languages**: Follow System, English, and Simplified Chinese (`中文`).
   - **Customizable Shortcuts**: Rebind or clear keyboard shortcuts in **Settings** with automatic conflict detection.
+  - **Update Checks & In-App Updates**: Silently checks GitHub Releases at startup and at most once per day (configurable in **Settings**), with manual checks from the menu. After you confirm a new version, Stilus downloads the full package, verifies its SHA-256 checksum, and installs it on restart on macOS and installed Windows builds; Linux and portable builds keep the verified package for manual installation, with **Later** and **Skip This Version** options. Automatic checks stay silent when GitHub is unreachable.
 
 ---
 

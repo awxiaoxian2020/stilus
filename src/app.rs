@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -20,9 +22,12 @@ use crate::math::MathCache;
 use crate::table::{CellPos, TableEditor};
 use crate::theme::{self, ThemePref};
 use crate::ui;
+use crate::update;
 use crate::workspace::{self, Workspace};
 
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(900);
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const UPDATE_STARTUP_DELAY: Duration = Duration::from_secs(4);
 const STATE_KEY: &str = "stilus.state.v1";
 const AUTO_EXPAND_MAX_NODES: usize = 600;
 pub(crate) const TREE_PAGE: usize = 300;
@@ -220,6 +225,7 @@ pub enum Action {
     SetTheme(ThemePref),
     SetLanguage(LanguagePref),
     ShowAbout,
+    CheckUpdates,
     Quit,
 }
 
@@ -236,12 +242,21 @@ pub struct EmphasisPopup {
     pub anchor: egui::Rect,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateDownloadState {
+    Downloading { received: u64, total: Option<u64> },
+    Verifying,
+    Cancelling,
+    Ready,
+}
+
 #[derive(Clone, Debug)]
 pub enum PendingAction {
     OpenFile(PathBuf),
     NewFile,
     CreateFileInWorkspace,
     Close,
+    RestartForUpdate,
 }
 
 pub struct Confirm {
@@ -335,6 +350,9 @@ struct PersistedState {
     sidebar_width: Option<f32>,
     sidebar_tab: SidebarTab,
     keybindings: Vec<(KeyAction, Option<KeyBinding>)>,
+    auto_check_updates: bool,
+    last_update_check: Option<u64>,
+    skipped_update: Option<String>,
 }
 
 impl Default for PersistedState {
@@ -346,6 +364,9 @@ impl Default for PersistedState {
             sidebar_width: None,
             sidebar_tab: SidebarTab::Files,
             keybindings: Vec::new(),
+            auto_check_updates: true,
+            last_update_check: None,
+            skipped_update: None,
         }
     }
 }
@@ -373,6 +394,22 @@ pub struct StilusApp {
     pub(crate) actions: Vec<Action>,
     pub(crate) pending_events: Vec<egui::Event>,
     pub(crate) about_open: bool,
+    auto_check_updates: bool,
+    last_update_check: Option<u64>,
+    skipped_update: Option<String>,
+    next_update_check: Option<Instant>,
+    update_check: Option<std::sync::mpsc::Receiver<update::CheckResult>>,
+    update_check_manual: bool,
+    pub(crate) update_available: Option<update::AvailableUpdate>,
+    pub(crate) update_banner_open: bool,
+    pub(crate) update_dialog_open: bool,
+    pub(crate) update_network_error: Option<String>,
+    pub(crate) update_download: Option<UpdateDownloadState>,
+    update_download_rx: Option<std::sync::mpsc::Receiver<update::DownloadEvent>>,
+    update_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) update_package: Option<PathBuf>,
+    update_install_on_exit: bool,
+    update_exit_prepared: bool,
     pub(crate) toast: Option<Toast>,
     pub(crate) confirm: Option<Confirm>,
     pub(crate) file_op: Option<FileOpDialog>,
@@ -413,6 +450,9 @@ impl StilusApp {
         let language = i18n::resolve(language_pref);
         i18n::set(language);
         let keymap = Keymap::from_persisted(&persisted.keybindings);
+        let auto_check_updates = persisted.auto_check_updates;
+        let last_update_check = persisted.last_update_check;
+        let skipped_update = persisted.skipped_update;
 
         fonts::install(&cc.egui_ctx);
         #[cfg(target_os = "macos")]
@@ -437,6 +477,22 @@ impl StilusApp {
             actions: Vec::new(),
             pending_events: Vec::new(),
             about_open: false,
+            auto_check_updates,
+            last_update_check,
+            skipped_update,
+            next_update_check: initial_update_due(auto_check_updates, last_update_check),
+            update_check: None,
+            update_check_manual: false,
+            update_available: None,
+            update_banner_open: false,
+            update_dialog_open: false,
+            update_network_error: None,
+            update_download: None,
+            update_download_rx: None,
+            update_cancel: None,
+            update_package: None,
+            update_install_on_exit: false,
+            update_exit_prepared: false,
             toast: None,
             confirm: None,
             file_op: None,
@@ -472,6 +528,12 @@ impl StilusApp {
 
         if app.mode == ViewMode::Wysiwyg && app.wysiwyg.blocks.is_empty() {
             app.wysiwyg.blocks = document::parse_blocks(&app.doc.text);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            macos_open::set_context(cc.egui_ctx.clone());
+            app.process_native_open_events(&cc.egui_ctx);
         }
 
         app
@@ -839,6 +901,32 @@ impl StilusApp {
             }
         }
         self.request_open_file(file);
+    }
+
+    pub(crate) fn process_native_open_events(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.confirm.is_some() {
+                return;
+            }
+            let mut paths = macos_open::take_open_paths();
+            if paths.is_empty() {
+                return;
+            }
+            let path = paths.remove(0);
+            if !paths.is_empty() {
+                self.toast_info(crate::tr!(
+                    "一次只能打开一个文件，已打开第一个",
+                    "Only one file can be opened at a time; opened the first"
+                ));
+            }
+            self.open_file_and_folder(path);
+            ctx.request_repaint();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = ctx;
+        }
     }
 
     pub(crate) fn refresh_workspace(&mut self) {
@@ -1578,6 +1666,332 @@ impl StilusApp {
 
     pub(crate) fn toast_error(&mut self, message: impl Into<String>) {
         self.toast = Some(Toast::new(message.into(), ToastKind::Error));
+    }
+
+    pub(crate) fn check_for_updates(&mut self, ctx: &egui::Context) {
+        self.settings_open = false;
+        if self.update_download.is_some() {
+            self.update_banner_open = false;
+            self.update_dialog_open = true;
+            return;
+        }
+        self.start_update_check(ctx, true);
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_check.is_some() || self.update_download.is_some() {
+            self.update_check_manual |= manual;
+            return;
+        }
+        self.update_check_manual = manual;
+        self.update_check = Some(update::spawn(ctx.clone()));
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    pub(crate) fn poll_update_check(&mut self, ctx: &egui::Context) {
+        if let Some(receiver) = self.update_check.take() {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    let manual = self.update_check_manual;
+                    self.finish_update_check(result, manual);
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.update_check = Some(receiver);
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let manual = self.update_check_manual;
+                    self.finish_update_check(
+                        update::CheckResult::Failed(
+                            crate::tr!("后台任务异常退出", "The background task stopped")
+                                .to_owned(),
+                        ),
+                        manual,
+                    );
+                    ctx.request_repaint();
+                }
+            }
+            return;
+        }
+        let Some(due) = self.next_update_check else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= due {
+            if self.update_download.is_some() {
+                self.next_update_check = Some(now + UPDATE_CHECK_INTERVAL);
+            } else {
+                self.start_update_check(ctx, false);
+            }
+        } else {
+            ctx.request_repaint_after(due - now);
+        }
+    }
+
+    pub(crate) fn poll_update_download(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.update_download_rx.take() else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(update::DownloadEvent::Progress { received, total }) => {
+                if matches!(self.update_download, Some(UpdateDownloadState::Cancelling)) {
+                    self.update_download_rx = Some(receiver);
+                } else {
+                    self.update_download =
+                        Some(UpdateDownloadState::Downloading { received, total });
+                    self.update_download_rx = Some(receiver);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Ok(update::DownloadEvent::Verifying) => {
+                if !matches!(self.update_download, Some(UpdateDownloadState::Cancelling)) {
+                    self.update_download = Some(UpdateDownloadState::Verifying);
+                }
+                self.update_download_rx = Some(receiver);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Ok(update::DownloadEvent::Ready) => {
+                self.update_download = Some(UpdateDownloadState::Ready);
+                self.update_cancel = None;
+                if update::auto_install_supported() {
+                    self.update_install_on_exit = true;
+                }
+                ctx.request_repaint();
+            }
+            Ok(update::DownloadEvent::Unreachable(message)) => {
+                self.clear_update_download();
+                self.toast_error(message);
+            }
+            Ok(update::DownloadEvent::Failed(message)) => {
+                self.clear_update_download();
+                self.toast_error(message);
+            }
+            Ok(update::DownloadEvent::Cancelled) => {
+                self.clear_update_download();
+                self.toast_info(crate::tr!("已取消更新下载", "Update download cancelled"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.update_download_rx = Some(receiver);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.clear_update_download();
+                self.toast_error(crate::tr!(
+                    "更新下载任务异常退出",
+                    "The update download stopped unexpectedly"
+                ));
+            }
+        }
+    }
+
+    fn clear_update_download(&mut self) {
+        self.update_download = None;
+        self.update_download_rx = None;
+        self.update_cancel = None;
+        self.update_package = None;
+    }
+
+    pub(crate) fn start_update_download(&mut self, ctx: &egui::Context) {
+        if self.update_download.is_some() {
+            return;
+        }
+        let Some(available) = self.update_available.clone() else {
+            return;
+        };
+        match update::spawn_download(available, ctx.clone()) {
+            Ok(handle) => {
+                self.update_download = Some(UpdateDownloadState::Downloading {
+                    received: 0,
+                    total: None,
+                });
+                self.update_download_rx = Some(handle.receiver);
+                self.update_cancel = Some(handle.cancel);
+                self.update_package = Some(handle.package_path);
+                self.update_dialog_open = false;
+                self.update_banner_open = true;
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(message) => self.toast_error(message),
+        }
+    }
+
+    pub(crate) fn cancel_update_download(&mut self) {
+        if let Some(cancel) = &self.update_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if matches!(
+            self.update_download,
+            Some(UpdateDownloadState::Downloading { .. }) | Some(UpdateDownloadState::Verifying)
+        ) {
+            self.update_download = Some(UpdateDownloadState::Cancelling);
+        }
+    }
+
+    pub(crate) fn request_update_restart(&mut self, ctx: &egui::Context) {
+        if !matches!(self.update_download, Some(UpdateDownloadState::Ready)) {
+            return;
+        }
+        if self.doc.dirty {
+            if self.doc.path.is_some() {
+                self.flush_pending_autosave();
+                if self.doc.dirty {
+                    self.toast_error(crate::tr!(
+                        "当前修改未能保存，请保存后再重启安装",
+                        "Could not save your changes; save them before restarting"
+                    ));
+                    return;
+                }
+            } else {
+                self.confirm = Some(Confirm::discard(
+                    PendingAction::RestartForUpdate,
+                    crate::tr!(
+                        "更新已下载。重启安装会丢失当前未保存的文档。",
+                        "The update is ready. Restarting to install it will discard the unsaved document."
+                    ),
+                ));
+                return;
+            }
+        }
+        self.apply_update_and_restart(ctx);
+    }
+
+    fn apply_update_and_restart(&mut self, ctx: &egui::Context) -> bool {
+        let Some(path) = self.update_package.clone() else {
+            return false;
+        };
+        if let Err(message) = update::install_package(&path, true) {
+            self.toast_error(crate::tf!(
+                "安装更新失败：{}",
+                "Could not install the update: {}",
+                message
+            ));
+            return false;
+        }
+        self.update_exit_prepared = true;
+        self.allow_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        true
+    }
+
+    pub(crate) fn defer_update_until_exit(&mut self) {
+        if update::auto_install_supported()
+            && matches!(self.update_download, Some(UpdateDownloadState::Ready))
+        {
+            self.update_install_on_exit = true;
+        }
+        self.update_banner_open = false;
+        self.update_dialog_open = false;
+    }
+
+    fn prepare_update_on_exit(&mut self) {
+        if self.update_exit_prepared || !self.update_install_on_exit {
+            return;
+        }
+        if !matches!(self.update_download, Some(UpdateDownloadState::Ready)) {
+            return;
+        }
+        let Some(path) = self.update_package.clone() else {
+            return;
+        };
+        self.update_exit_prepared = true;
+        if let Err(message) = update::install_package(&path, false) {
+            self.update_exit_prepared = false;
+            eprintln!("install update on exit failed: {message}");
+        }
+    }
+
+    pub(crate) fn open_update_package(&mut self) {
+        let Some(path) = self.update_package.clone() else {
+            return;
+        };
+        if let Err(message) = update::open_package(&path) {
+            self.toast_error(message);
+        }
+    }
+
+    pub(crate) fn reveal_update_package(&mut self) {
+        let Some(path) = self.update_package.clone() else {
+            return;
+        };
+        if let Err(message) = update::reveal_package(&path) {
+            self.toast_error(message);
+        }
+    }
+
+    fn finish_update_check(&mut self, result: update::CheckResult, manual: bool) {
+        self.update_check = None;
+        self.update_check_manual = false;
+        self.last_update_check = Some(now_unix());
+        self.next_update_check = self
+            .auto_check_updates
+            .then(|| Instant::now() + UPDATE_CHECK_INTERVAL);
+        match result {
+            update::CheckResult::UpToDate { version } => {
+                self.update_network_error = None;
+                if manual {
+                    self.toast_info(crate::tf!(
+                        "已是最新版本（{}）",
+                        "You're up to date ({})",
+                        version
+                    ));
+                }
+            }
+            update::CheckResult::Available(available) => {
+                self.update_network_error = None;
+                if manual {
+                    self.update_available = Some(available);
+                    self.update_banner_open = false;
+                    self.update_dialog_open = true;
+                } else if self.auto_check_updates
+                    && !self.update_dialog_open
+                    && self.skipped_update.as_deref() != Some(available.version.as_str())
+                {
+                    self.update_available = Some(available);
+                    self.update_banner_open = true;
+                }
+            }
+            update::CheckResult::Unreachable(message) => {
+                if manual {
+                    self.update_network_error = Some(message);
+                }
+            }
+            update::CheckResult::Failed(message) => {
+                if manual {
+                    self.toast_error(crate::tf!(
+                        "检查更新失败：{}",
+                        "Could not check for updates: {}",
+                        message
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn auto_check_updates(&self) -> bool {
+        self.auto_check_updates
+    }
+
+    pub(crate) fn set_auto_update_check(&mut self, enabled: bool, ctx: &egui::Context) {
+        self.auto_check_updates = enabled;
+        self.next_update_check = initial_update_due(enabled, self.last_update_check);
+        if let Some(due) = self.next_update_check {
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    pub(crate) fn dismiss_update_notice(&mut self) {
+        self.update_available = None;
+        self.update_banner_open = false;
+        self.update_dialog_open = false;
+    }
+
+    pub(crate) fn skip_available_update(&mut self) {
+        if let Some(available) = self.update_available.take() {
+            self.skipped_update = Some(available.version);
+        }
+        self.update_banner_open = false;
+        self.update_dialog_open = false;
     }
 
     pub(crate) fn status_path(&self) -> (String, Option<String>) {
@@ -3063,18 +3477,41 @@ impl StilusApp {
     }
 
     fn jump_to_heading(&mut self, ctx: &egui::Context, byte_offset: usize) {
-        let char_index = markdown::byte_to_char_index(&self.doc.text, byte_offset);
-        self.set_mode(ViewMode::Edit);
-        self.focus_editor = true;
-        let id = egui::Id::new(("markdown_editor", self.doc.version));
-        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(char_index),
-            )));
-        state.store(ctx, id);
-        ctx.memory_mut(|memory| memory.request_focus(id));
+        let mut offset = byte_offset.min(self.doc.text.len());
+        while !self.doc.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let line_end = self.doc.text[offset..]
+            .find('\n')
+            .map_or(self.doc.text.len(), |index| offset + index);
+        match self.mode {
+            ViewMode::Wysiwyg => {
+                self.finish_wysiwyg_editors();
+                let Some(index) = document::block_index_at(&self.wysiwyg.blocks, offset) else {
+                    return;
+                };
+                let (block_start, block_len) = {
+                    let block = &self.wysiwyg.blocks[index];
+                    (block.range.start, block.source.len())
+                };
+                let cursor = line_end.saturating_sub(block_start).min(block_len);
+                self.activate_wysiwyg_block(index, cursor);
+                self.wysiwyg.scroll_to = Some(offset);
+            }
+            ViewMode::Edit => {
+                let char_index = markdown::byte_to_char_index(&self.doc.text, line_end);
+                self.focus_editor = true;
+                self.editor_scroll_to = Some(char_index);
+                let id = egui::Id::new(("markdown_editor", self.doc.version));
+                let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(char_index),
+                    )));
+                state.store(ctx, id);
+            }
+        }
         ctx.request_repaint();
     }
 
@@ -3237,6 +3674,7 @@ impl StilusApp {
             return;
         }
 
+        let mut closing = true;
         if self.doc.dirty {
             if self.doc.path.is_some() {
                 self.flush_pending_autosave();
@@ -3246,6 +3684,7 @@ impl StilusApp {
                         "保存失败，已取消关闭窗口",
                         "Save failed; close cancelled"
                     ));
+                    closing = false;
                 }
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -3256,7 +3695,11 @@ impl StilusApp {
                         "Current document has unsaved changes. Closing will discard them."
                     ),
                 ));
+                closing = false;
             }
+        }
+        if closing {
+            self.prepare_update_on_exit();
         }
     }
 
@@ -3369,6 +3812,7 @@ impl StilusApp {
                     self.set_language(pref, ctx);
                 }
                 Action::ShowAbout => self.about_open = true,
+                Action::CheckUpdates => self.check_for_updates(ctx),
                 Action::ShowSettings => self.settings_open = true,
                 Action::Quit => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3517,8 +3961,12 @@ impl StilusApp {
             PendingAction::NewFile => self.new_untitled_document(true),
             PendingAction::CreateFileInWorkspace => self.create_file_in_workspace(true),
             PendingAction::Close => {
+                self.prepare_update_on_exit();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            PendingAction::RestartForUpdate => {
+                self.apply_update_and_restart(ctx);
             }
         }
     }
@@ -3541,6 +3989,9 @@ impl StilusApp {
             sidebar_width: Some(self.sidebar_width),
             sidebar_tab: self.sidebar_tab,
             keybindings: self.keymap.to_persisted(),
+            auto_check_updates: self.auto_check_updates,
+            last_update_check: self.last_update_check,
+            skipped_update: self.skipped_update.clone(),
         }
     }
 }
@@ -3557,6 +4008,25 @@ impl eframe::App for StilusApp {
     fn persist_egui_memory(&self) -> bool {
         false
     }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+fn initial_update_due(auto: bool, last: Option<u64>) -> Option<Instant> {
+    if !auto {
+        return None;
+    }
+    let elapsed = now_unix().saturating_sub(last.unwrap_or(0));
+    let wait = UPDATE_CHECK_INTERVAL
+        .as_secs()
+        .saturating_sub(elapsed)
+        .max(UPDATE_STARTUP_DELAY.as_secs());
+    Some(Instant::now() + Duration::from_secs(wait))
 }
 
 fn ranges_overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
@@ -3797,6 +4267,213 @@ fn session_seed() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn observe_native_open_launch() {
+    macos_open::observe_launch();
+}
+
+#[cfg(target_os = "macos")]
+mod macos_open {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use eframe::egui;
+    use objc2::rc::Retained;
+    use objc2::{define_class, msg_send, sel, AllocAnyThread};
+    use objc2_foundation::{
+        NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
+        NSObject, NSObjectProtocol, NSString,
+    };
+
+    const CORE_EVENT_CLASS: u32 = 0x6165_7674; // 'aevt'
+    const OPEN_DOCUMENTS_EVENT: u32 = 0x6f64_6f63; // 'odoc'
+    const DIRECT_OBJECT_KEYWORD: u32 = 0x2d2d_2d2d; // '----'
+    const FILE_URL_TYPE: u32 = 0x6675_726c; // 'furl'
+
+    static OPEN_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static CONTEXT: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+    thread_local! {
+        static HANDLER: std::cell::RefCell<Option<Retained<OpenDocumentsHandler>>> =
+            const { std::cell::RefCell::new(None) };
+        static OBSERVER: std::cell::RefCell<Option<Retained<LaunchObserver>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "StilusOpenDocumentsHandler"]
+        struct OpenDocumentsHandler;
+
+        impl OpenDocumentsHandler {
+            #[unsafe(method(handleOpenDocumentsEvent:withReplyEvent:))]
+            fn handle_open_documents_event(
+                &self,
+                event: &NSAppleEventDescriptor,
+                _reply: &NSAppleEventDescriptor,
+            ) {
+                let mut paths = Vec::new();
+                let direct = event.paramDescriptorForKeyword(DIRECT_OBJECT_KEYWORD);
+                match &direct {
+                    Some(descriptor) => collect_paths(descriptor, &mut paths),
+                    None => collect_paths(event, &mut paths),
+                }
+                if paths.is_empty() {
+                    return;
+                }
+                if let Ok(mut queue) = OPEN_PATHS.lock() {
+                    queue.extend(paths);
+                }
+                if let Ok(context) = CONTEXT.lock() {
+                    if let Some(context) = context.as_ref() {
+                        context.request_repaint();
+                    }
+                }
+            }
+        }
+
+        unsafe impl NSObjectProtocol for OpenDocumentsHandler {}
+    );
+
+    impl OpenDocumentsHandler {
+        fn new() -> Retained<Self> {
+            unsafe { msg_send![Self::alloc(), init] }
+        }
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "StilusLaunchObserver"]
+        struct LaunchObserver;
+
+        impl LaunchObserver {
+            #[unsafe(method(applicationWillFinishLaunching:))]
+            fn will_finish_launching(&self, _notification: &NSNotification) {
+                install();
+            }
+
+            #[unsafe(method(applicationDidFinishLaunching:))]
+            fn did_finish_launching(&self, _notification: &NSNotification) {
+                install();
+            }
+        }
+
+        unsafe impl NSObjectProtocol for LaunchObserver {}
+    );
+
+    impl LaunchObserver {
+        fn new() -> Retained<Self> {
+            unsafe { msg_send![Self::alloc(), init] }
+        }
+    }
+
+    pub(super) fn observe_launch() {
+        OBSERVER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_some() {
+                return;
+            }
+            let observer = LaunchObserver::new();
+            let center = NSNotificationCenter::defaultCenter();
+            for (selector, name) in [
+                (
+                    sel!(applicationWillFinishLaunching:),
+                    "NSApplicationWillFinishLaunchingNotification",
+                ),
+                (
+                    sel!(applicationDidFinishLaunching:),
+                    "NSApplicationDidFinishLaunchingNotification",
+                ),
+            ] {
+                let name = NSString::from_str(name);
+                unsafe {
+                    let _: () = msg_send![
+                        &*center,
+                        addObserver: &*observer,
+                        selector: selector,
+                        name: &*name,
+                        object: None::<&objc2::runtime::AnyObject>,
+                    ];
+                }
+            }
+            *slot = Some(observer);
+        });
+    }
+
+    fn install() {
+        HANDLER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(OpenDocumentsHandler::new());
+            }
+            let handler = slot.as_ref().expect("handler");
+            let manager = NSAppleEventManager::sharedAppleEventManager();
+            unsafe {
+                let _: () = msg_send![
+                    &*manager,
+                    setEventHandler: &**handler,
+                    andSelector: sel!(handleOpenDocumentsEvent:withReplyEvent:),
+                    forEventClass: CORE_EVENT_CLASS,
+                    andEventID: OPEN_DOCUMENTS_EVENT,
+                ];
+            }
+        });
+    }
+
+    pub(super) fn set_context(context: egui::Context) {
+        if let Ok(mut slot) = CONTEXT.lock() {
+            *slot = Some(context);
+        }
+    }
+
+    pub(super) fn take_open_paths() -> Vec<PathBuf> {
+        OPEN_PATHS
+            .lock()
+            .map(|mut paths| std::mem::take(&mut *paths))
+            .unwrap_or_default()
+    }
+
+    fn collect_paths(descriptor: &NSAppleEventDescriptor, paths: &mut Vec<PathBuf>) {
+        if let Some(path) = descriptor_path(descriptor) {
+            paths.push(path);
+            return;
+        }
+        for index in 0..descriptor.numberOfItems() {
+            if let Some(item) = descriptor.descriptorAtIndex(index) {
+                if let Some(path) = descriptor_path(&item) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+
+    fn descriptor_path(descriptor: &NSAppleEventDescriptor) -> Option<PathBuf> {
+        let url = descriptor.fileURLValue().or_else(|| {
+            descriptor
+                .coerceToDescriptorType(FILE_URL_TYPE)
+                .and_then(|coerced| coerced.fileURLValue())
+        })?;
+        url.path().map(|path| PathBuf::from(path.to_string()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use objc2_foundation::NSURL;
+
+        #[test]
+        fn collects_file_urls_from_a_list_descriptor() {
+            let list = NSAppleEventDescriptor::listDescriptor();
+            let url = NSURL::fileURLWithPath(&NSString::from_str("/tmp/stilus-test.md"));
+            let item = NSAppleEventDescriptor::descriptorWithFileURL(&url);
+            list.insertDescriptor_atIndex(&item, list.numberOfItems());
+            let mut paths = Vec::new();
+            collect_paths(&list, &mut paths);
+            assert_eq!(paths, vec![PathBuf::from("/tmp/stilus-test.md")]);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_app(text: &str) -> StilusApp {
     StilusApp {
@@ -3823,6 +4500,22 @@ pub(crate) fn test_app(text: &str) -> StilusApp {
         actions: Vec::new(),
         pending_events: Vec::new(),
         about_open: false,
+        auto_check_updates: true,
+        last_update_check: None,
+        skipped_update: None,
+        next_update_check: None,
+        update_check: None,
+        update_check_manual: false,
+        update_available: None,
+        update_banner_open: false,
+        update_dialog_open: false,
+        update_network_error: None,
+        update_download: None,
+        update_download_rx: None,
+        update_cancel: None,
+        update_package: None,
+        update_install_on_exit: false,
+        update_exit_prepared: false,
         toast: None,
         confirm: None,
         file_op: None,
@@ -3868,6 +4561,107 @@ mod tests {
 
     fn app_with(text: &str) -> StilusApp {
         test_app(text)
+    }
+
+    fn available_update(version: &str) -> update::AvailableUpdate {
+        update::AvailableUpdate {
+            version: version.to_owned(),
+            url: format!("https://github.com/awxiaoxian2020/stilus/releases/tag/{version}"),
+            assets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn manual_update_check_reports_an_unreachable_network() {
+        let mut app = app_with("");
+        app.finish_update_check(
+            update::CheckResult::Unreachable("GitHub unreachable".to_owned()),
+            true,
+        );
+        assert_eq!(
+            app.update_network_error.as_deref(),
+            Some("GitHub unreachable")
+        );
+    }
+
+    #[test]
+    fn automatic_update_check_ignores_an_unreachable_network() {
+        let mut app = app_with("");
+        app.finish_update_check(
+            update::CheckResult::Unreachable("GitHub unreachable".to_owned()),
+            false,
+        );
+        assert!(app.update_network_error.is_none());
+        assert!(app.toast.is_none());
+        assert!(!app.update_banner_open);
+    }
+
+    #[test]
+    fn downloading_requires_a_platform_package() {
+        let context = egui::Context::default();
+        let result = update::spawn_download(available_update("v0.0.2-alpha"), context);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn manual_check_reopens_a_ready_download() {
+        let context = egui::Context::default();
+        let mut app = app_with("");
+        app.update_available = Some(available_update("v0.0.2-alpha"));
+        app.update_download = Some(UpdateDownloadState::Ready);
+        app.update_package = Some(PathBuf::from("/tmp/stilus-update.zip"));
+        app.check_for_updates(&context);
+        assert!(app.update_dialog_open);
+        assert!(!app.update_banner_open);
+        assert!(app.update_check.is_none());
+    }
+
+    #[test]
+    fn automatic_update_notice_uses_a_banner() {
+        let mut app = app_with("");
+        app.finish_update_check(
+            update::CheckResult::Available(available_update("v0.0.2-alpha")),
+            false,
+        );
+        assert!(app.update_banner_open);
+        assert!(!app.update_dialog_open);
+        assert_eq!(
+            app.update_available
+                .as_ref()
+                .map(|update| update.version.as_str()),
+            Some("v0.0.2-alpha")
+        );
+        app.dismiss_update_notice();
+        assert!(app.update_available.is_none());
+        assert!(!app.update_banner_open);
+    }
+
+    #[test]
+    fn automatic_update_notice_skips_the_skipped_version() {
+        let mut app = app_with("");
+        app.skipped_update = Some("v0.0.2-alpha".to_owned());
+        app.finish_update_check(
+            update::CheckResult::Available(available_update("v0.0.2-alpha")),
+            false,
+        );
+        assert!(app.update_available.is_none());
+        assert!(!app.update_banner_open);
+    }
+
+    #[test]
+    fn manual_update_check_prompts_even_for_a_skipped_version() {
+        let mut app = app_with("");
+        app.skipped_update = Some("v0.0.2-alpha".to_owned());
+        app.finish_update_check(
+            update::CheckResult::Available(available_update("v0.0.2-alpha")),
+            true,
+        );
+        assert!(app.update_dialog_open);
+        assert!(!app.update_banner_open);
+        app.skip_available_update();
+        assert!(app.update_available.is_none());
+        assert!(!app.update_dialog_open);
+        assert_eq!(app.skipped_update.as_deref(), Some("v0.0.2-alpha"));
     }
 
     #[test]
