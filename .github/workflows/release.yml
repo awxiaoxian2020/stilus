@@ -198,5 +198,11 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body: |
+            ## Code signing
+
+            Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+            See the [code signing policy](https://github.com/awxiaoxian2020/stilus#code-signing-policy).
           files: assets/*
           generate_release_notes: true

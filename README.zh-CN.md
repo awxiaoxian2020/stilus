@@ -181,6 +181,12 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 ---
 
+## 致谢
+
+感谢 [Linux.do](https://linux.do) 社区的交流、反馈与支持。
+
+---
+
 ## 开源许可
 
 Stilus 采用 [**GNU Affero General Public License v3.0 only (AGPL-3.0-only)**](LICENSE) 许可证开源。

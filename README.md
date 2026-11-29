@@ -180,6 +180,12 @@ Privacy policy: This program will not transfer any information to other networke
 
 ---
 
+## Acknowledgements
+
+Thanks to the [Linux.do](https://linux.do) community for discussions, feedback, and support.
+
+---
+
 ## License
 
 Stilus is licensed under the [**GNU Affero General Public License v3.0 only (AGPL-3.0-only)**](LICENSE).
