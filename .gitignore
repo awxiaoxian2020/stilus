@@ -1,0 +1,8 @@
+/target
+/dist/
+/build/
+.DS_Store
+*.log
+.idea/
+.vscode/
+/THIRD_PARTY_NOTICES.txt

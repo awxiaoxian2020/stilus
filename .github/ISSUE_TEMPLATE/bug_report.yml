@@ -1,0 +1,76 @@
+name: Bug Report / 问题反馈
+description: Report a bug, crash, or rendering issue in Stilus / 反馈程序错误、崩溃或渲染异常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report an issue! Please fill out the sections below to help us reproduce and fix it.
+        感谢反馈问题！请填写以下信息以帮助我们复现和定位问题。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description / 问题描述
+      description: A clear and concise description of what the bug is. / 请清晰简要地描述遇到的问题。
+      placeholder: What happened? / 发生了什么问题？
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      description: Minimal steps to reproduce the behavior. / 请列出触发该问题的具体操作步骤。
+      placeholder: |
+        1. Open '...'
+        2. Click on '...'
+        3. Type '...'
+        4. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior / 预期行为
+      description: What did you expect to happen instead? / 正常情况下应该呈现什么效果？
+    validations:
+      required: true
+
+  - type: textarea
+    id: markdown-sample
+    attributes:
+      label: Sample Markdown / 触发问题的 Markdown 示例
+      description: If the issue is related to parsing, rendering (Math / Mermaid / draw.io / Table), or export (PDF / Word / ZIP), please paste a minimal Markdown snippet here. / 如与解析、渲染或导出相关，请提供最小可复现的 Markdown 片段。
+      render: markdown
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x86_64)
+        - Linux (Debian / Ubuntu .deb)
+        - Linux (AppImage / Tarball / Distro build)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Stilus Version & OS Version / 软件及系统版本
+      description: Which Stilus version (or git commit) and OS version are you running? / 请填写 Stilus 版本号（或 commit）及操作系统具体版本。
+      placeholder: "e.g. v0.0.1-alpha on macOS 15.3 / Windows 11 23H2 / Ubuntu 22.04"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Screenshots or Logs / 截图或日志
+      description: If applicable, attach screenshots or terminal output to help explain the problem. / 如有相关截图或终端报错输出，请在此粘贴或上传。

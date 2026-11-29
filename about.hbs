@@ -1,0 +1,17 @@
+THIRD-PARTY SOFTWARE NOTICES
+============================
+
+Stilus includes the following third-party crates. Each entry lists the crate,
+its license, and the full license text as required by that license.
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  * {{crate.name}} {{crate.version}}{{#if crate.repository}} — {{{crate.repository}}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

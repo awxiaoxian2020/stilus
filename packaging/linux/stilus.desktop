@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Stilus
+GenericName=Markdown Editor
+Comment=A fast, native Markdown editor built in pure Rust
+Exec=stilus %F
+Icon=stilus
+Terminal=false
+Categories=Office;TextEditor;Utility;
+MimeType=text/markdown;
+Keywords=markdown;editor;notes;
+StartupNotify=true

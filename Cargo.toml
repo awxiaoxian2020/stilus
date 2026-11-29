@@ -1,0 +1,59 @@
+[package]
+name = "stilus"
+version = "0.0.1-alpha"
+edition = "2021"
+rust-version = "1.92"
+description = "A fast, native, cross-platform Markdown editor built in pure Rust"
+authors = ["Xavi Lee <awxiaoxian2020@163.com>"]
+repository = "https://github.com/awxiaoxian2020/stilus"
+license = "AGPL-3.0-only"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = "0.22.0"
+
+[dependencies]
+arboard = "3.7.0"
+crc32fast = "1.5"
+eframe = { version = "0.35.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "persistence",
+] }
+egui = "0.35.0"
+egui_commonmark = { version = "0.24.0", features = ["better_syntax_highlighting"] }
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+mermaid-rs-renderer = { version = "0.3", default-features = false }
+miniz_oxide = "0.8"
+notify = "8"
+pdf-writer = "0.15.0"
+pulldown-cmark = "0.13"
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
+resvg = "0.47"
+rfd = "0.18.0"
+roxmltree = "0.21.2"
+rustybuzz = "0.20.1"
+serde = { version = "1.0", features = ["derive"] }
+subsetter = "0.2.6"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+sys-locale = "0.3"
+ttf-parser = "0.25"
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
+unicode-linebreak = "0.1.5"
+
+[build-dependencies]
+winresource = "0.1"
+
+[patch.crates-io]
+egui_commonmark = { path = "vendor/egui_commonmark" }
+egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
+epaint = { path = "vendor/epaint" }
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,39 @@
+name: Feature Request / 功能建议
+description: Suggest an idea, enhancement, or new feature for Stilus / 提出新功能建议或体验改进
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We appreciate your ideas for making Stilus better!
+        感谢为 Stilus 提出功能建议与改进想法！
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case / 背景与使用场景
+      description: What problem does this solve, or what workflow are you trying to improve? / 您希望解决什么痛点，或优化怎样的写作与导出流程？
+      placeholder: "e.g. When editing ..., I would like to ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution / 期望的解决方案
+      description: Describe how you would like this feature to work. / 请描述您期望的功能形态、交互方式或导出效果。
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered / 替代方案
+      description: Have you considered any workarounds or seen how other Markdown editors handle this? / 是否了解现有的替代做法或其他编辑器的参考实现？
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / 补充说明
+      description: Add any other context, mockups, or screenshots about the feature request here. / 其他补充信息、示意图或参考链接。

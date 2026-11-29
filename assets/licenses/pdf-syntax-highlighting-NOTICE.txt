@@ -1,0 +1,20 @@
+Syntax highlighting in Stilus (document preview and PDF export) uses:
+
+- syntect (MIT License) - https://github.com/trishume/syntect
+- two-face (MIT OR Apache-2.0) - https://codeberg.org/CosmicHarper/two-face
+- syntax definitions and themes curated by the bat project (MIT OR Apache-2.0)
+  - https://github.com/sharkdp/bat
+  - bundled via two-face 0.5.2+bat-0.26.1
+
+bat NOTICE:
+
+Copyright (c) 2018-2021 bat-developers (https://github.com/sharkdp/bat).
+
+bat is made available under the terms of either the MIT License or the Apache
+License 2.0, at your option.
+
+See the LICENSE-APACHE and LICENSE-MIT files for license details.
+
+Full per-syntax acknowledgements and licenses are included in
+assets/licenses/two-face-syntax-acknowledgements.md and are also available at
+https://codeberg.org/CosmicHarper/two-face/src/branch/main/generated/acknowledgements_full.md
