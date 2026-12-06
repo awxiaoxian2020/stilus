@@ -317,8 +317,10 @@ impl Image {
         let has_scheme = uri.contains("://") || uri.starts_with("data:");
         let uri = if options.use_explicit_uri_scheme || has_scheme {
             uri.to_string()
+        } else if is_absolute_path(uri) {
+            absolute_path_uri(uri)
         } else {
-            // Assume file scheme
+            // Assume file scheme, resolved against the document directory by the host.
             format!("{}{uri}", options.default_implicit_uri_scheme)
         };
 
@@ -352,6 +354,32 @@ impl Image {
                 }
             });
         }
+    }
+}
+
+fn is_absolute_path(uri: &str) -> bool {
+    if cfg!(windows) {
+        uri.starts_with("\\\\")
+            || uri.starts_with("//")
+            || (uri.len() >= 3
+                && uri.as_bytes()[0].is_ascii_alphabetic()
+                && uri.as_bytes()[1] == b':'
+                && matches!(uri.as_bytes()[2], b'/' | b'\\'))
+    } else {
+        uri.starts_with('/')
+    }
+}
+
+fn absolute_path_uri(uri: &str) -> String {
+    if cfg!(windows) {
+        let normalized = uri.replace('\\', "/");
+        if normalized.starts_with("//") {
+            format!("file:{normalized}")
+        } else {
+            format!("file:///{normalized}")
+        }
+    } else {
+        format!("file://{uri}")
     }
 }
 

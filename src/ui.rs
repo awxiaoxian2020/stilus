@@ -2112,6 +2112,7 @@ struct WysiwygLayout<'a> {
     doc_selection: Option<(usize, usize)>,
     find_ranges: &'a [std::ops::Range<usize>],
     find_active: Option<usize>,
+    image_base_uri: Option<&'a str>,
 }
 
 fn wysiwyg_area(app: &mut StilusApp, ui: &mut egui::Ui, palette: &Palette) -> Vec<BlockGeometry> {
@@ -2557,6 +2558,12 @@ fn render_wysiwyg_blocks(
         (&[][..], None)
     };
     let selection_drag = app.wysiwyg.selection_drag;
+    let image_base_uri = app
+        .doc
+        .path
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(document_image_base_uri);
     let layout = WysiwygLayout {
         palette,
         content_width,
@@ -2564,6 +2571,7 @@ fn render_wysiwyg_blocks(
         doc_selection,
         find_ranges,
         find_active,
+        image_base_uri: image_base_uri.as_deref(),
     };
     let WysiwygState {
         blocks,
@@ -2697,6 +2705,20 @@ fn render_wysiwyg_blocks(
 
 fn is_plain_block(kind: &BlockKind) -> bool {
     matches!(kind, BlockKind::Paragraph | BlockKind::Heading(_))
+}
+
+fn document_image_base_uri(directory: &Path) -> String {
+    let directory = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+    let directory = directory.to_string_lossy().replace('\\', "/");
+    let directory = directory.trim_end_matches('/');
+    if directory.is_empty() {
+        return "file:///".to_owned();
+    }
+    if directory.starts_with('/') {
+        format!("file://{directory}/")
+    } else {
+        format!("file:///{directory}/")
+    }
 }
 
 fn alert_bundle(dark: bool) -> egui_commonmark::AlertBundle {
@@ -2874,6 +2896,7 @@ fn render_wysiwyg_block(
         content_width,
         version,
         doc_selection,
+        image_base_uri,
         ..
     } = layout;
     let body_width = (content_width - editor::CONTENT_GUTTER).max(220.0);
@@ -2904,7 +2927,8 @@ fn render_wysiwyg_block(
     }
 
     let has_math = math::contains_math(&block.source);
-    let plain = is_plain_block(&block.kind) && !has_math;
+    let has_image = block.source.contains("![");
+    let plain = is_plain_block(&block.kind) && !has_math && !has_image;
     let sizes = if plain {
         editor::LayoutSizes::editor()
     } else {
@@ -2960,6 +2984,7 @@ fn render_wysiwyg_block(
                         egui_commonmark::CommonMarkViewer::new()
                             .default_width(Some(body_width as usize))
                             .max_image_width(Some(body_width as usize))
+                            .default_implicit_uri_scheme(image_base_uri.unwrap_or("file://"))
                             .alerts(alert_bundle(ui.visuals().dark_mode))
                             .syntax_theme_light("InspiredGitHub")
                             .render_math_fn(Some(&math_fn))
@@ -5733,6 +5758,173 @@ fn overlays(app: &mut StilusApp, ctx: &egui::Context, palette: &Palette) {
     }
 }
 
+pub(crate) fn install_remote_image_loader(ctx: &egui::Context) {
+    remote_image_loader::install(ctx);
+}
+
+mod remote_image_loader {
+    use std::collections::HashMap;
+    use std::io::Read as _;
+    use std::sync::{Arc, Mutex};
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
+
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+    #[derive(Clone)]
+    struct RemoteBytes {
+        bytes: Arc<[u8]>,
+        mime: Option<String>,
+    }
+
+    type Entry = Poll<Result<RemoteBytes, String>>;
+
+    struct HttpImageLoader {
+        cache: Arc<Mutex<HashMap<String, Entry>>>,
+        language: crate::i18n::Language,
+    }
+
+    pub(super) fn install(ctx: &egui::Context) {
+        ctx.add_bytes_loader(Arc::new(HttpImageLoader {
+            cache: Default::default(),
+            language: crate::i18n::current(),
+        }));
+    }
+
+    impl BytesLoader for HttpImageLoader {
+        fn id(&self) -> &str {
+            concat!(module_path!(), "::HttpImageLoader")
+        }
+
+        fn load(&self, ctx: &egui::Context, uri: &str) -> BytesLoadResult {
+            let scheme = uri.to_ascii_lowercase();
+            if !(scheme.starts_with("http://") || scheme.starts_with("https://")) {
+                return Err(LoadError::NotSupported);
+            }
+            let mut cache = self
+                .cache
+                .lock()
+                .map_err(|_| LoadError::Loading("image cache is unavailable".to_owned()))?;
+            if let Some(entry) = cache.get(uri).cloned() {
+                return match entry {
+                    Poll::Ready(Ok(file)) => Ok(BytesPoll::Ready {
+                        size: None,
+                        bytes: Bytes::Shared(file.bytes),
+                        mime: file.mime,
+                    }),
+                    Poll::Ready(Err(err)) => Err(LoadError::Loading(err)),
+                    Poll::Pending => Ok(BytesPoll::Pending { size: None }),
+                };
+            }
+            cache.insert(uri.to_owned(), Poll::Pending);
+            drop(cache);
+
+            let cache = Arc::clone(&self.cache);
+            let ctx = ctx.clone();
+            let uri_owned = uri.to_owned();
+            let language = self.language;
+            let spawned = std::thread::Builder::new()
+                .name("stilus-remote-image".to_owned())
+                .spawn(move || {
+                    crate::i18n::set(language);
+                    let result = fetch(&uri_owned);
+                    let Ok(mut cache) = cache.lock() else {
+                        return;
+                    };
+                    if let Some(entry) = cache.get_mut(&uri_owned) {
+                        *entry = Poll::Ready(result);
+                        drop(cache);
+                        ctx.request_repaint();
+                    }
+                });
+            if let Err(err) = spawned {
+                if let Ok(mut cache) = self.cache.lock() {
+                    cache.remove(uri);
+                }
+                return Err(LoadError::Loading(crate::tf!(
+                    "无法启动图片下载：{}",
+                    "Could not start the image download: {}",
+                    err
+                )));
+            }
+            Ok(BytesPoll::Pending { size: None })
+        }
+
+        fn forget(&self, uri: &str) {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.remove(uri);
+            }
+        }
+
+        fn forget_all(&self) {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.clear();
+            }
+        }
+
+        fn byte_size(&self) -> usize {
+            self.cache
+                .lock()
+                .map(|cache| {
+                    cache
+                        .values()
+                        .map(|entry| match entry {
+                            Poll::Ready(Ok(file)) => {
+                                file.bytes.len() + file.mime.as_ref().map_or(0, String::len)
+                            }
+                            Poll::Ready(Err(err)) => err.len(),
+                            Poll::Pending => 0,
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
+        }
+
+        fn has_pending(&self) -> bool {
+            self.cache
+                .lock()
+                .map(|cache| cache.values().any(|entry| matches!(entry, Poll::Pending)))
+                .unwrap_or(false)
+        }
+    }
+
+    fn fetch(uri: &str) -> Result<RemoteBytes, String> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(20))
+            .build();
+        let response = agent
+            .get(uri)
+            .set(
+                "User-Agent",
+                &format!("Stilus/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .set("Accept", "image/*")
+            .call()
+            .map_err(|err| crate::tf!("图片请求失败：{}", "Image request failed: {}", err))?;
+        let mime = response.header("Content-Type").map(str::to_owned);
+        let mut bytes = Vec::new();
+        response
+            .into_reader()
+            .take((MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|err| crate::tf!("读取图片失败：{}", "Could not read the image: {}", err))?;
+        if bytes.len() > MAX_BYTES {
+            return Err(crate::tr!(
+                "远程图片过大（上限 32 MB）",
+                "Remote image is too large (max 32 MB)"
+            )
+            .to_owned());
+        }
+        Ok(RemoteBytes {
+            bytes: Arc::from(bytes),
+            mime,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8028,6 +8220,7 @@ mod tests {
                         doc_selection: None,
                         find_ranges: &[],
                         find_active: None,
+                        image_base_uri: None,
                     },
                     &mut result,
                 );
@@ -8118,6 +8311,7 @@ mod tests {
             doc_selection: None,
             find_ranges: &[],
             find_active: None,
+            image_base_uri: None,
         };
         let mut cache = egui_commonmark::CommonMarkCache::default();
         let math_cache = Rc::new(RefCell::new(math::MathCache::default()));
@@ -8216,6 +8410,7 @@ mod tests {
             doc_selection: None,
             find_ranges: &[],
             find_active: None,
+            image_base_uri: None,
         };
         let mut cache = egui_commonmark::CommonMarkCache::default();
         let math_cache = Rc::new(RefCell::new(math::MathCache::default()));
@@ -8258,6 +8453,13 @@ mod tests {
         assert_eq!(drag_target_indent(4, 100.0, 112.0), 6);
         assert_eq!(drag_target_indent(2, 100.0, 0.0), 0);
         assert_eq!(drag_target_indent(0, 0.0, 1000.0), 24);
+    }
+
+    #[test]
+    fn builds_a_file_uri_for_the_document_directory() {
+        let base = document_image_base_uri(&std::env::temp_dir());
+        assert!(base.starts_with("file://"));
+        assert!(base.ends_with('/'));
     }
 
     #[test]

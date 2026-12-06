@@ -455,6 +455,7 @@ impl StilusApp {
         let skipped_update = persisted.skipped_update;
 
         fonts::install(&cc.egui_ctx);
+        ui::install_remote_image_loader(&cc.egui_ctx);
         #[cfg(target_os = "macos")]
         crate::menu::install(&cc.egui_ctx, language_pref, theme_pref, &keymap);
         theme::apply(&cc.egui_ctx, theme_pref);

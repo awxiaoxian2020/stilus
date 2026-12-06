@@ -1,6 +1,6 @@
 [package]
 name = "stilus"
-version = "0.0.2-alpha"
+version = "0.0.3-alpha"
 edition = "2021"
 rust-version = "1.92"
 description = "A fast, native, cross-platform Markdown editor built in pure Rust"
